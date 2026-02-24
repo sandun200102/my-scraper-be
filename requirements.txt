@@ -2,4 +2,3 @@ flask
 flask-cors
 selenium
 webdriver-manager
-gunicorn

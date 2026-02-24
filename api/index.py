@@ -6,68 +6,74 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
-from webdriver_manager.chrome import ChromeDriverManager
 import time
-import os
 
 app = Flask(__name__)
-# Enable CORS so your Flutter APK can communicate with this server
+# Enable CORS so your Flutter APK can connect to the Vercel domain
 CORS(app)
 
-def scrape_grades(username, password):
+def get_driver():
     chrome_options = Options()
     
-    # --- PRODUCTION SETTINGS ---
-    chrome_options.add_argument('--headless')  # Runs Chrome without a GUI (Required for servers)
-    chrome_options.add_argument('--no-sandbox') # Disables the sandbox for Linux environments
-    chrome_options.add_argument('--disable-dev-shm-usage') # Overcomes limited resource issues
+    # Mandatory settings for Serverless/Vercel environments
+    chrome_options.add_argument('--headless')
+    chrome_options.add_argument('--no-sandbox')
+    chrome_options.add_argument('--disable-dev-shm-usage')
     chrome_options.add_argument('--disable-gpu')
     
-    # Initialize the driver
-    # Note: On many cloud hosts, you may need to point to a specific binary path.
-    # For local/testing, ChromeDriverManager works great.
-    driver = webdriver.Chrome(
-        service=Service(ChromeDriverManager().install()), 
-        options=chrome_options
-    )
+    # Vercel does not allow writing to most folders; use /tmp if needed
+    chrome_options.add_argument('--user-data-dir=/tmp/user-data')
+    chrome_options.add_argument('--data-path=/tmp/data-path')
+    chrome_options.add_argument('--homedir=/tmp')
+    chrome_options.add_argument('--disk-cache-dir=/tmp/cache-dir')
+
+    # Note: On Vercel, standard ChromeDriverManager often fails due to size.
+    # We attempt a standard initialization; if it fails, the environment 
+    # likely lacks the necessary binary.
+    try:
+        from webdriver_manager.chrome import ChromeDriverManager
+        driver = webdriver.Chrome(
+            service=Service(ChromeDriverManager().install()), 
+            options=chrome_options
+        )
+        return driver
+    except Exception as e:
+        print(f"Driver Init Error: {e}")
+        return None
+
+def scrape_grades(username, password):
+    driver = get_driver()
+    if not driver:
+        return None
 
     try:
-        print(f"Attempting login for: {username}")
         driver.get('https://sciims.pdn.ac.lk/Account/Login')
-        wait = WebDriverWait(driver, 20)
+        wait = WebDriverWait(driver, 15) # Reduced timeout for serverless
 
-        # 1. Locate Username field
+        # 1. Login Logic
         username_field = wait.until(EC.presence_of_element_located((
-            By.CSS_SELECTOR, "input[name*='Username'], input[id*='Username'], input[type='text']"
+            By.CSS_SELECTOR, "input[name*='Username'], input[id*='Username']"
         )))
-        
-        # 2. Locate Password field
         password_field = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
 
-        # 3. Enter Credentials
-        username_field.clear()
         username_field.send_keys(username)
-        password_field.clear()
         password_field.send_keys(password)
         
-        # 4. Click Submit
-        submit_button = driver.find_element(By.CSS_SELECTOR, "button[type='submit'], input[type='submit']")
+        submit_button = driver.find_element(By.CSS_SELECTOR, "button[type='submit']")
         submit_button.click()
 
-        # 5. Wait for login redirect and navigate to Grades page
-        time.sleep(3) 
+        # 2. Navigate to Grades
+        # Serverless functions are slow; we wait briefly for the session to settle
+        time.sleep(2) 
         driver.get('https://sciims.pdn.ac.lk/Student/AllGrades')
 
-        # 6. Wait for the grades table to load
+        # 3. Data Extraction
         wait.until(EC.presence_of_element_located((By.TAG_NAME, "table")))
-        
-        # 7. Extract Data Rows
         rows = driver.find_elements(By.XPATH, "//table//tr")
         results = []
 
         for row in rows:
             cols = row.find_elements(By.TAG_NAME, "td")
-            # Based on SCIIMS structure: 0=Code, 1=Name, 5=Grade, 6=Credits, 7=Selected
             if len(cols) >= 8:
                 results.append({
                     "code": cols[0].text.strip(),
@@ -94,17 +100,13 @@ def get_grades():
     grades = scrape_grades(data['username'], data['password'])
     
     if grades is None:
-        return jsonify({"error": "Failed to fetch data. Please check your SCIIMS credentials."}), 401
+        return jsonify({"error": "Failed to fetch data. Vercel may be timing out."}), 401
     
     return jsonify(grades)
 
-# Health check route for the server
 @app.route('/')
 def home():
-    return "GPA Scraper Server is Running!"
+    return "SCIIMS Scraper API on Vercel"
 
-if __name__ == '__main__':
-    # Use environment variable for port (required by Render/Railway)
-    port = int(os.environ.get("PORT", 5000))
-    # host='0.0.0.0' allows external connections from your APK
-    app.run(host='0.0.0.0', port=port)
+# Required for Vercel to treat this as a serverless function
+app.debug = False
