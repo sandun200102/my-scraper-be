@@ -2,68 +2,63 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 from selenium import webdriver
 from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 import time
+import os
 
 app = Flask(__name__)
-# Enable CORS so your Flutter APK can connect to the Vercel domain
+# Enable CORS for your Flutter APK to connect
 CORS(app)
 
 def get_driver():
     chrome_options = Options()
     
-    # Mandatory settings for Serverless/Vercel environments
+    # Mandatory Serverless Settings
     chrome_options.add_argument('--headless')
     chrome_options.add_argument('--no-sandbox')
     chrome_options.add_argument('--disable-dev-shm-usage')
     chrome_options.add_argument('--disable-gpu')
     
-    # Vercel does not allow writing to most folders; use /tmp if needed
+    # Redirecting cache to /tmp as Vercel is read-only
     chrome_options.add_argument('--user-data-dir=/tmp/user-data')
     chrome_options.add_argument('--data-path=/tmp/data-path')
     chrome_options.add_argument('--homedir=/tmp')
     chrome_options.add_argument('--disk-cache-dir=/tmp/cache-dir')
 
-    # Note: On Vercel, standard ChromeDriverManager often fails due to size.
-    # We attempt a standard initialization; if it fails, the environment 
-    # likely lacks the necessary binary.
+    # Vercel's environment requires specific binary locations. 
+    # If using a custom binary, specify it here.
     try:
-        from webdriver_manager.chrome import ChromeDriverManager
-        driver = webdriver.Chrome(
-            service=Service(ChromeDriverManager().install()), 
-            options=chrome_options
-        )
+        # Attempt to use the default installed chromium
+        driver = webdriver.Chrome(options=chrome_options)
         return driver
     except Exception as e:
-        print(f"Driver Init Error: {e}")
+        print(f"Driver Error: {e}")
         return None
 
 def scrape_grades(username, password):
     driver = get_driver()
     if not driver:
-        return None
+        return {"error": "Driver initialization failed"}
 
     try:
         driver.get('https://sciims.pdn.ac.lk/Account/Login')
-        wait = WebDriverWait(driver, 15) # Reduced timeout for serverless
+        wait = WebDriverWait(driver, 15) # Shorter timeout for serverless
 
-        # 1. Login Logic
-        username_field = wait.until(EC.presence_of_element_located((
-            By.CSS_SELECTOR, "input[name*='Username'], input[id*='Username']"
+        # 1. Login Process
+        user_input = wait.until(EC.presence_of_element_located((
+            By.CSS_SELECTOR, "input[name*='Username']"
         )))
-        password_field = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
+        pass_input = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
 
-        username_field.send_keys(username)
-        password_field.send_keys(password)
+        user_input.send_keys(username)
+        pass_input.send_keys(password)
         
-        submit_button = driver.find_element(By.CSS_SELECTOR, "button[type='submit']")
-        submit_button.click()
+        driver.find_element(By.CSS_SELECTOR, "button[type='submit']").click()
 
-        # 2. Navigate to Grades
-        # Serverless functions are slow; we wait briefly for the session to settle
+        # 2. Redirect to Grades Page
         time.sleep(2) 
         driver.get('https://sciims.pdn.ac.lk/Student/AllGrades')
 
@@ -86,7 +81,7 @@ def scrape_grades(username, password):
         return results
 
     except Exception as e:
-        print(f"Scraping Error: {e}")
+        print(f"Scraping failed: {e}")
         return None
     finally:
         driver.quit()
@@ -95,18 +90,19 @@ def scrape_grades(username, password):
 def get_grades():
     data = request.json
     if not data or 'username' not in data or 'password' not in data:
-        return jsonify({"error": "Missing credentials"}), 400
+        return jsonify({"error": "Credentials missing"}), 400
 
     grades = scrape_grades(data['username'], data['password'])
     
     if grades is None:
-        return jsonify({"error": "Failed to fetch data. Vercel may be timing out."}), 401
+        return jsonify({"error": "Scraping failed. Vercel timeout likely."}), 500
     
     return jsonify(grades)
 
 @app.route('/')
-def home():
-    return "SCIIMS Scraper API on Vercel"
+def health_check():
+    return "GPA Scraper is live on Vercel"
 
-# Required for Vercel to treat this as a serverless function
-app.debug = False
+# Required for Vercel to recognize the Flask app
+if __name__ == "__main__":
+    app.run()
