@@ -1,101 +1,76 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-import requests
-from bs4 import BeautifulSoup
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+import time
 
 app = Flask(__name__)
 CORS(app)
 
-BASE_URL = "https://sciims.pdn.ac.lk"
+def get_driver():
+    chrome_options = Options()
+    chrome_options.add_argument('--headless')
+    chrome_options.add_argument('--no-sandbox')
+    chrome_options.add_argument('--disable-dev-shm-usage')
+    chrome_options.add_argument('--disable-gpu')
+    chrome_options.add_argument('--window-size=1920,1080')
+    chrome_options.add_argument('--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
+    try:
+        driver = webdriver.Chrome(options=chrome_options)
+        return driver
+    except Exception as e:
+        return None
 
 def scrape_grades(username, password):
-    session = requests.Session()
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.5",
-        "Accept-Encoding": "gzip, deflate, br",
-        "Connection": "keep-alive",
-        "Upgrade-Insecure-Requests": "1",
-    })
-
-    # Step 1: GET login page (establishes session cookie)
-    try:
-        login_page = session.get(f"{BASE_URL}/Account/Login", timeout=15)
-    except Exception as e:
-        return {"error": f"Could not reach login page: {e}"}
-
-    soup = BeautifulSoup(login_page.text, "html.parser")
-
-    token_input = soup.find("input", {"name": "__RequestVerificationToken"})
-    token = token_input["value"] if token_input else ""
-
-    # Step 2: POST with Referer header (many ASP.NET apps require this)
-    payload = {
-        "UserID": username,
-        "Password": password,
-        "RememberMe": "false",
-        "__RequestVerificationToken": token,
-    }
-
-    post_headers = {
-        "Referer": f"{BASE_URL}/Account/Login",
-        "Origin": BASE_URL,
-        "Content-Type": "application/x-www-form-urlencoded",
-    }
+    driver = get_driver()
+    if not driver:
+        return {"error": "Chrome not available on this server"}
 
     try:
-        login_resp = session.post(
-            f"{BASE_URL}/Account/Login",
-            data=payload,
-            headers=post_headers,
-            timeout=15,
-            allow_redirects=True,
-        )
+        driver.get('https://sciims.pdn.ac.lk/Account/Login')
+        wait = WebDriverWait(driver, 20)
+
+        user_input = wait.until(EC.presence_of_element_located((By.NAME, "UserID")))
+        pass_input = driver.find_element(By.NAME, "Password")
+
+        user_input.clear()
+        user_input.send_keys(username)
+        pass_input.clear()
+        pass_input.send_keys(password)
+
+        driver.find_element(By.CSS_SELECTOR, "button[type='submit']").click()
+
+        time.sleep(3)
+
+        # Check if still on login page
+        if "/Account/Login" in driver.current_url:
+            return {"error": "Login failed — wrong credentials or site blocked the request"}
+
+        driver.get('https://sciims.pdn.ac.lk/Student/AllGrades')
+        wait.until(EC.presence_of_element_located((By.TAG_NAME, "table")))
+
+        rows = driver.find_elements(By.XPATH, "//table//tr")
+        results = []
+        for row in rows:
+            cols = row.find_elements(By.TAG_NAME, "td")
+            if len(cols) >= 8:
+                results.append({
+                    "code":     cols[0].text.strip(),
+                    "name":     cols[1].text.strip(),
+                    "grade":    cols[5].text.strip(),
+                    "credits":  cols[6].text.strip(),
+                    "selected": cols[7].text.strip(),
+                })
+
+        return results
+
     except Exception as e:
-        return {"error": f"Login POST failed: {e}"}
-
-    if "/Account/Login" in login_resp.url:
-        # Try to find the actual error message shown on the page
-        err_soup = BeautifulSoup(login_resp.text, "html.parser")
-        validation = err_soup.find(class_="validation-summary-errors")
-        field_errors = err_soup.find_all(class_="field-validation-error")
-        return {
-            "error": "Login failed",
-            "debug": {
-                "final_url": login_resp.url,
-                "validation_error": validation.get_text(strip=True) if validation else None,
-                "field_errors": [e.get_text(strip=True) for e in field_errors],
-                "cookies": dict(session.cookies),
-            }
-        }
-
-    # Step 3: GET grades page
-    try:
-        grades_page = session.get(f"{BASE_URL}/Student/AllGrades", timeout=15)
-    except Exception as e:
-        return {"error": f"Could not load grades page: {e}"}
-
-    # Step 4: Parse table
-    grades_soup = BeautifulSoup(grades_page.text, "html.parser")
-    table = grades_soup.find("table")
-
-    if not table:
-        return {"error": "No grade table found", "body_snippet": grades_page.text[:500]}
-
-    results = []
-    for row in table.find_all("tr"):
-        cols = row.find_all("td")
-        if len(cols) >= 8:
-            results.append({
-                "code":     cols[0].get_text(strip=True),
-                "name":     cols[1].get_text(strip=True),
-                "grade":    cols[5].get_text(strip=True),
-                "credits":  cols[6].get_text(strip=True),
-                "selected": cols[7].get_text(strip=True),
-            })
-
-    return results
+        return {"error": f"Scraping failed: {str(e)}"}
+    finally:
+        driver.quit()
 
 
 @app.route("/get_grades", methods=["POST"])
