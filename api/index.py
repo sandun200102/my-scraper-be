@@ -19,44 +19,23 @@ def get_driver():
     chrome_options.add_argument('--disable-dev-shm-usage')
     chrome_options.add_argument('--disable-gpu')
     chrome_options.add_argument('--window-size=1920,1080')
+    chrome_options.add_argument('--disable-setuid-sandbox')
+    chrome_options.add_argument('--single-process')
     chrome_options.add_argument('--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
+    chrome_options.binary_location = "/usr/bin/chromium"
 
-    # Try known binary locations
-    chrome_paths = [
-        os.environ.get("CHROME_BIN"),
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-    ]
-    for path in chrome_paths:
-        if path and os.path.exists(path):
-            chrome_options.binary_location = path
-            break
-
-    # Try known chromedriver locations
-    driver_paths = [
-        os.environ.get("CHROMEDRIVER_PATH"),
-        "/usr/bin/chromedriver",
-        "/usr/local/bin/chromedriver",
-    ]
-    service = None
-    for path in driver_paths:
-        if path and os.path.exists(path):
-            service = Service(executable_path=path)
-            break
+    service = Service(executable_path="/usr/bin/chromedriver")
 
     try:
         driver = webdriver.Chrome(service=service, options=chrome_options)
-        return driver
+        return driver, None
     except Exception as e:
-        print(f"Chrome error: {e}")
-        return None
+        return None, str(e)
 
 def scrape_grades(username, password):
-    driver = get_driver()
+    driver, error = get_driver()
     if not driver:
-        return {"error": "Chrome not available on this server"}
+        return {"error": f"Chrome failed to start: {error}"}
 
     try:
         driver.get('https://sciims.pdn.ac.lk/Account/Login')
@@ -125,6 +104,14 @@ def debug_chrome():
         results["which_chromium"] = out
     except:
         results["which_chromium"] = "not found"
+
+    driver, error = get_driver()
+    if driver:
+        results["chrome_start"] = "success"
+        driver.quit()
+    else:
+        results["chrome_start"] = f"failed: {error}"
+
     return jsonify(results)
 
 
