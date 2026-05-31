@@ -1,108 +1,109 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-import time
-import os
+import requests
+from bs4 import BeautifulSoup
 
 app = Flask(__name__)
-# Enable CORS for your Flutter APK to connect
 CORS(app)
 
-def get_driver():
-    chrome_options = Options()
-    
-    # Mandatory Serverless Settings
-    chrome_options.add_argument('--headless')
-    chrome_options.add_argument('--no-sandbox')
-    chrome_options.add_argument('--disable-dev-shm-usage')
-    chrome_options.add_argument('--disable-gpu')
-    
-    # Redirecting cache to /tmp as Vercel is read-only
-    chrome_options.add_argument('--user-data-dir=/tmp/user-data')
-    chrome_options.add_argument('--data-path=/tmp/data-path')
-    chrome_options.add_argument('--homedir=/tmp')
-    chrome_options.add_argument('--disk-cache-dir=/tmp/cache-dir')
-
-    # Vercel's environment requires specific binary locations. 
-    # If using a custom binary, specify it here.
-    try:
-        # Attempt to use the default installed chromium
-        driver = webdriver.Chrome(options=chrome_options)
-        return driver
-    except Exception as e:
-        print(f"Driver Error: {e}")
-        return None
+BASE_URL = "https://sciims.pdn.ac.lk"
 
 def scrape_grades(username, password):
-    driver = get_driver()
-    if not driver:
-        return {"error": "Driver initialization failed"}
+    session = requests.Session()
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    })
+
+    # ── Step 1: GET the login page to grab the ASP.NET anti-forgery token ──
+    try:
+        login_page = session.get(f"{BASE_URL}/Account/Login", timeout=15)
+        login_page.raise_for_status()
+    except Exception as e:
+        return {"error": f"Could not reach login page: {e}"}
+
+    soup = BeautifulSoup(login_page.text, "html.parser")
+
+    # ASP.NET MVC apps include a hidden __RequestVerificationToken field
+    token_input = soup.find("input", {"name": "__RequestVerificationToken"})
+    token = token_input["value"] if token_input else ""
+
+    # Also grab any other hidden inputs (some ASP.NET apps need them)
+    hidden_inputs = {}
+    for inp in soup.find_all("input", {"type": "hidden"}):
+        name = inp.get("name")
+        value = inp.get("value", "")
+        if name:
+            hidden_inputs[name] = value
+
+    # ── Step 2: POST credentials ──
+    payload = {
+        **hidden_inputs,           # include all hidden fields (tokens, etc.)
+        "Username": username,      # adjust key if your form uses a different name
+        "Password": password,
+        "__RequestVerificationToken": token,
+    }
 
     try:
-        driver.get('https://sciims.pdn.ac.lk/Account/Login')
-        wait = WebDriverWait(driver, 15) # Shorter timeout for serverless
-
-        # 1. Login Process
-        user_input = wait.until(EC.presence_of_element_located((
-            By.CSS_SELECTOR, "input[name*='Username']"
-        )))
-        pass_input = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
-
-        user_input.send_keys(username)
-        pass_input.send_keys(password)
-        
-        driver.find_element(By.CSS_SELECTOR, "button[type='submit']").click()
-
-        # 2. Redirect to Grades Page
-        time.sleep(2) 
-        driver.get('https://sciims.pdn.ac.lk/Student/AllGrades')
-
-        # 3. Data Extraction
-        wait.until(EC.presence_of_element_located((By.TAG_NAME, "table")))
-        rows = driver.find_elements(By.XPATH, "//table//tr")
-        results = []
-
-        for row in rows:
-            cols = row.find_elements(By.TAG_NAME, "td")
-            if len(cols) >= 8:
-                results.append({
-                    "code": cols[0].text.strip(),
-                    "name": cols[1].text.strip(),
-                    "grade": cols[5].text.strip(),
-                    "credits": cols[6].text.strip(),
-                    "selected": cols[7].text.strip(),   
-                })
-        
-        return results
-
+        login_resp = session.post(
+            f"{BASE_URL}/Account/Login",
+            data=payload,
+            timeout=15,
+            allow_redirects=True,
+        )
     except Exception as e:
-        print(f"Scraping failed: {e}")
-        return None
-    finally:
-        driver.quit()
+        return {"error": f"Login POST failed: {e}"}
 
-@app.route('/get_grades', methods=['POST'])
+    # Detect login failure: still on /Account/Login or contains error text
+    if "/Account/Login" in login_resp.url:
+        return {"error": "Login failed — check username/password"}
+
+    # ── Step 3: GET the grades page ──
+    try:
+        grades_page = session.get(f"{BASE_URL}/Student/AllGrades", timeout=15)
+        grades_page.raise_for_status()
+    except Exception as e:
+        return {"error": f"Could not load grades page: {e}"}
+
+    # ── Step 4: Parse the table ──
+    grades_soup = BeautifulSoup(grades_page.text, "html.parser")
+    table = grades_soup.find("table")
+
+    if not table:
+        return {"error": "No grade table found — login may have failed or page structure changed"}
+
+    results = []
+    for row in table.find_all("tr"):
+        cols = row.find_all("td")
+        if len(cols) >= 8:
+            results.append({
+                "code":     cols[0].get_text(strip=True),
+                "name":     cols[1].get_text(strip=True),
+                "grade":    cols[5].get_text(strip=True),
+                "credits":  cols[6].get_text(strip=True),
+                "selected": cols[7].get_text(strip=True),
+            })
+
+    return results
+
+
+@app.route("/get_grades", methods=["POST"])
 def get_grades():
     data = request.json
-    if not data or 'username' not in data or 'password' not in data:
+    if not data or "username" not in data or "password" not in data:
         return jsonify({"error": "Credentials missing"}), 400
 
-    grades = scrape_grades(data['username'], data['password'])
-    
-    if grades is None:
-        return jsonify({"error": "Scraping failed. Vercel timeout likely."}), 500
-    
-    return jsonify(grades)
+    result = scrape_grades(data["username"], data["password"])
 
-@app.route('/')
+    if isinstance(result, dict) and "error" in result:
+        return jsonify(result), 500
+
+    return jsonify(result)
+
+
+@app.route("/")
 def health_check():
     return "GPA Scraper is live on Vercel"
 
-# Required for Vercel to recognize the Flask app
+
 if __name__ == "__main__":
     app.run()
