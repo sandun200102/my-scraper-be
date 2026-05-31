@@ -11,10 +11,15 @@ BASE_URL = "https://sciims.pdn.ac.lk"
 def scrape_grades(username, password):
     session = requests.Session()
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.5",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Upgrade-Insecure-Requests": "1",
     })
 
-    # Step 1: GET login page
+    # Step 1: GET login page (establishes session cookie)
     try:
         login_page = session.get(f"{BASE_URL}/Account/Login", timeout=15)
     except Exception as e:
@@ -22,29 +27,28 @@ def scrape_grades(username, password):
 
     soup = BeautifulSoup(login_page.text, "html.parser")
 
-    # Find exact input field names from the form
-    all_inputs = {}
-    for inp in soup.find_all("input"):
-        name = inp.get("name")
-        value = inp.get("value", "")
-        itype = inp.get("type", "text")
-        if name:
-            all_inputs[name] = {"type": itype, "value": value}
+    token_input = soup.find("input", {"name": "__RequestVerificationToken"})
+    token = token_input["value"] if token_input else ""
 
-    # Step 2: Build payload using exact field names from the form
-    payload = {}
-    for name, info in all_inputs.items():
-        if info["type"] == "hidden":
-            payload[name] = info["value"]
-        elif info["type"] == "password":
-            payload[name] = password
-        elif info["type"] in ("text", "email") or "user" in name.lower() or "email" in name.lower():
-            payload[name] = username
+    # Step 2: POST with Referer header (many ASP.NET apps require this)
+    payload = {
+        "UserID": username,
+        "Password": password,
+        "RememberMe": "false",
+        "__RequestVerificationToken": token,
+    }
+
+    post_headers = {
+        "Referer": f"{BASE_URL}/Account/Login",
+        "Origin": BASE_URL,
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
 
     try:
         login_resp = session.post(
             f"{BASE_URL}/Account/Login",
             data=payload,
+            headers=post_headers,
             timeout=15,
             allow_redirects=True,
         )
@@ -52,12 +56,17 @@ def scrape_grades(username, password):
         return {"error": f"Login POST failed: {e}"}
 
     if "/Account/Login" in login_resp.url:
+        # Try to find the actual error message shown on the page
+        err_soup = BeautifulSoup(login_resp.text, "html.parser")
+        validation = err_soup.find(class_="validation-summary-errors")
+        field_errors = err_soup.find_all(class_="field-validation-error")
         return {
             "error": "Login failed",
             "debug": {
-                "form_fields_used": payload,
                 "final_url": login_resp.url,
-                "all_input_fields": all_inputs,
+                "validation_error": validation.get_text(strip=True) if validation else None,
+                "field_errors": [e.get_text(strip=True) for e in field_errors],
+                "cookies": dict(session.cookies),
             }
         }
 
