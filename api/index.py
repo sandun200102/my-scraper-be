@@ -20,28 +20,26 @@ def scrape_grades(username, password):
     except Exception as e:
         return {"error": f"Could not reach login page: {e}"}
 
-    # Debug: return what the site actually says
-    if login_page.status_code != 200:
-        return {
-            "error": f"Login page returned {login_page.status_code}",
-            "body": login_page.text[:500]
-        }
-
     soup = BeautifulSoup(login_page.text, "html.parser")
 
-    hidden_inputs = {}
-    for inp in soup.find_all("input", {"type": "hidden"}):
+    # Find exact input field names from the form
+    all_inputs = {}
+    for inp in soup.find_all("input"):
         name = inp.get("name")
         value = inp.get("value", "")
+        itype = inp.get("type", "text")
         if name:
-            hidden_inputs[name] = value
+            all_inputs[name] = {"type": itype, "value": value}
 
-    # Step 2: POST credentials
-    payload = {
-        **hidden_inputs,
-        "Username": username,
-        "Password": password,
-    }
+    # Step 2: Build payload using exact field names from the form
+    payload = {}
+    for name, info in all_inputs.items():
+        if info["type"] == "hidden":
+            payload[name] = info["value"]
+        elif info["type"] == "password":
+            payload[name] = password
+        elif info["type"] in ("text", "email") or "user" in name.lower() or "email" in name.lower():
+            payload[name] = username
 
     try:
         login_resp = session.post(
@@ -53,20 +51,15 @@ def scrape_grades(username, password):
     except Exception as e:
         return {"error": f"Login POST failed: {e}"}
 
-    # Debug info
-    debug = {
-        "final_url": login_resp.url,
-        "status_code": login_resp.status_code,
-        "hidden_fields_found": list(hidden_inputs.keys()),
-    }
-
     if "/Account/Login" in login_resp.url:
-        # Check if the site returned an error message
-        err_soup = BeautifulSoup(login_resp.text, "html.parser")
-        error_el = err_soup.find(class_=lambda c: c and "error" in c.lower()) if err_soup else None
-        debug["page_error"] = error_el.get_text(strip=True) if error_el else "No error element found"
-        debug["body_snippet"] = login_resp.text[:800]
-        return {"error": "Login failed", "debug": debug}
+        return {
+            "error": "Login failed",
+            "debug": {
+                "form_fields_used": payload,
+                "final_url": login_resp.url,
+                "all_input_fields": all_inputs,
+            }
+        }
 
     # Step 3: GET grades page
     try:
@@ -79,7 +72,7 @@ def scrape_grades(username, password):
     table = grades_soup.find("table")
 
     if not table:
-        return {"error": "No grade table found", "debug": debug, "body_snippet": grades_page.text[:800]}
+        return {"error": "No grade table found", "body_snippet": grades_page.text[:500]}
 
     results = []
     for row in table.find_all("tr"):
