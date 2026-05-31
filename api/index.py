@@ -14,20 +14,21 @@ def scrape_grades(username, password):
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     })
 
-    # ── Step 1: GET the login page to grab the ASP.NET anti-forgery token ──
+    # Step 1: GET login page
     try:
         login_page = session.get(f"{BASE_URL}/Account/Login", timeout=15)
-        login_page.raise_for_status()
     except Exception as e:
         return {"error": f"Could not reach login page: {e}"}
 
+    # Debug: return what the site actually says
+    if login_page.status_code != 200:
+        return {
+            "error": f"Login page returned {login_page.status_code}",
+            "body": login_page.text[:500]
+        }
+
     soup = BeautifulSoup(login_page.text, "html.parser")
 
-    # ASP.NET MVC apps include a hidden __RequestVerificationToken field
-    token_input = soup.find("input", {"name": "__RequestVerificationToken"})
-    token = token_input["value"] if token_input else ""
-
-    # Also grab any other hidden inputs (some ASP.NET apps need them)
     hidden_inputs = {}
     for inp in soup.find_all("input", {"type": "hidden"}):
         name = inp.get("name")
@@ -35,12 +36,11 @@ def scrape_grades(username, password):
         if name:
             hidden_inputs[name] = value
 
-    # ── Step 2: POST credentials ──
+    # Step 2: POST credentials
     payload = {
-        **hidden_inputs,           # include all hidden fields (tokens, etc.)
-        "Username": username,      # adjust key if your form uses a different name
+        **hidden_inputs,
+        "Username": username,
         "Password": password,
-        "__RequestVerificationToken": token,
     }
 
     try:
@@ -53,23 +53,33 @@ def scrape_grades(username, password):
     except Exception as e:
         return {"error": f"Login POST failed: {e}"}
 
-    # Detect login failure: still on /Account/Login or contains error text
-    if "/Account/Login" in login_resp.url:
-        return {"error": "Login failed — check username/password"}
+    # Debug info
+    debug = {
+        "final_url": login_resp.url,
+        "status_code": login_resp.status_code,
+        "hidden_fields_found": list(hidden_inputs.keys()),
+    }
 
-    # ── Step 3: GET the grades page ──
+    if "/Account/Login" in login_resp.url:
+        # Check if the site returned an error message
+        err_soup = BeautifulSoup(login_resp.text, "html.parser")
+        error_el = err_soup.find(class_=lambda c: c and "error" in c.lower()) if err_soup else None
+        debug["page_error"] = error_el.get_text(strip=True) if error_el else "No error element found"
+        debug["body_snippet"] = login_resp.text[:800]
+        return {"error": "Login failed", "debug": debug}
+
+    # Step 3: GET grades page
     try:
         grades_page = session.get(f"{BASE_URL}/Student/AllGrades", timeout=15)
-        grades_page.raise_for_status()
     except Exception as e:
         return {"error": f"Could not load grades page: {e}"}
 
-    # ── Step 4: Parse the table ──
+    # Step 4: Parse table
     grades_soup = BeautifulSoup(grades_page.text, "html.parser")
     table = grades_soup.find("table")
 
     if not table:
-        return {"error": "No grade table found — login may have failed or page structure changed"}
+        return {"error": "No grade table found", "debug": debug, "body_snippet": grades_page.text[:800]}
 
     results = []
     for row in table.find_all("tr"):
@@ -102,7 +112,7 @@ def get_grades():
 
 @app.route("/")
 def health_check():
-    return "GPA Scraper is live on Vercel"
+    return "GPA Scraper is live on Railway"
 
 
 if __name__ == "__main__":
